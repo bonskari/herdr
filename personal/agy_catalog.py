@@ -16,6 +16,12 @@ def session_id(value):
         return None
 
 
+def title_context(prompts):
+    """First non-greeting requests (stable, so titles do not churn)."""
+    useful = [p for p in prompts if p.lower().strip("!?., ") not in GREETINGS] or prompts
+    return " / ".join(useful[:3])[:800]
+
+
 def timestamp(value, fallback):
     try:
         if isinstance(value, (int, float)):
@@ -200,6 +206,8 @@ def catalog(home=None, proc="/proc"):
             cwd=cwd,
             updated=updated,
             loaded=ident in explicit_ids,
+            # First requests, for a generated short title (see session_titles.py).
+            context=title_context(prompts) if prompts else None,
         )
 
     items = sorted(result.values(), key=lambda item: -item["updated"])

@@ -9,6 +9,7 @@ from pathlib import Path
 import session_bridge_codex as base
 from claude_catalog import catalog as claude_catalog, session_id
 from agy_catalog import catalog as agy_catalog
+import session_titles
 
 
 def bindings(agents):
@@ -115,6 +116,9 @@ def collect():
                 item["pane"] = current[item["id"]]
                 item["loaded"] = True
         machine_arg = None if endpoint == "local" else machine["label"]
+        newest = sorted(combined, key=lambda item: -item["updated"])[:30]
+        wanted = {x["id"] for x in combined if x.get("pane") or x.get("loaded")}
+        session_titles.apply(combined, wanted | {x["id"] for x in newest})
         host_codex = [x for x in result if x.get("endpoint") == endpoint]
         sync_pane_titles(machine_arg, agents, host_codex + combined)
         result.extend(combined)

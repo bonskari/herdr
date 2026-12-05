@@ -156,6 +156,25 @@ impl SessionCenter {
     }
 }
 
+/// Compact row label: a machine mark (⌂ local, ⇄ + initial for SSH) and an
+/// agent glyph replace the "Local · Claude · " text prefix.
+fn compact_label(machine: &str, local: bool, title: &str) -> String {
+    let (glyph, rest) = match title.split_once(" · ") {
+        Some(("Claude", rest)) => ("✳", rest),
+        Some(("Codex", rest)) => ("◎", rest),
+        Some(("Agy", rest)) => ("▲", rest),
+        Some(("Gemini", rest)) => ("✦", rest),
+        Some(("OpenCode", rest)) => ("◆", rest),
+        _ => ("", title),
+    };
+    let mark = if local {
+        "⌂".to_owned()
+    } else {
+        format!("⇄{}", machine.chars().next().unwrap_or('?'))
+    };
+    format!("{mark}{glyph} {rest}")
+}
+
 fn endpoint_id(key: &str) -> Option<ClientEndpointId> {
     if key == "local" {
         Some(ClientEndpointId::Local)
@@ -554,10 +573,9 @@ pub(super) fn render(
                 }
                 let active = &endpoint.endpoint_id == state.active_endpoint_id && agent.focused;
                 let text = format!(
-                    " {} {} · {}",
+                    " {} {}",
                     status_icon(agent.agent_status, config.status_indicators),
-                    endpoint.label,
-                    title
+                    compact_label(&endpoint.label, endpoint_key == "local", &title)
                 );
                 display_rows.push(ActiveDisplayRow::Pane {
                     endpoint_id: endpoint.endpoint_id.clone(),
@@ -574,7 +592,10 @@ pub(super) fn render(
             && entry.reachable
             && !rendered_ids.contains(&(entry.endpoint.clone(), entry.id.clone()))
         {
-            let text = format!(" ● {} · {}", entry.machine, entry.title);
+            let text = format!(
+                " ● {}",
+                compact_label(&entry.machine, entry.endpoint == "local", &entry.title)
+            );
             display_rows.push(ActiveDisplayRow::UnboundLoaded {
                 endpoint: entry.endpoint.clone(),
                 id: entry.id.clone(),
@@ -691,7 +712,7 @@ pub(super) fn render(
             let rect = Rect::new(area.x, y + 1 + row as u16, width, 1);
             let text = if let Some(entry) = saved.get(index).filter(|_| index < count) {
                 format!(
-                    " {} {} · {}",
+                    " {} {}",
                     if !entry.reachable {
                         "×"
                     } else if entry.loaded {
@@ -699,8 +720,7 @@ pub(super) fn render(
                     } else {
                         "·"
                     },
-                    entry.machine,
-                    entry.title
+                    compact_label(&entry.machine, entry.endpoint == "local", &entry.title)
                 )
             } else if saved.len() > count {
                 " Näytä lisää…".into()
@@ -793,6 +813,12 @@ mod tests {
         center.query = "OLDER".into();
         center.rebuild_saved();
         assert_eq!(center.saved()[0].id, "older");
+    }
+    #[test]
+    fn compact_label_replaces_machine_and_agent_text_with_icons() {
+        assert_eq!(compact_label("Local", true, "Claude · Otsikko"), "⌂✳ Otsikko");
+        assert_eq!(compact_label("Asus", false, "Agy · X"), "⇄A▲ X");
+        assert_eq!(compact_label("Local", true, "Ilman etuliitettä"), "⌂ Ilman etuliitettä");
     }
     #[test]
     fn endpoints_keep_machine_identity_and_reject_invalid_keys() {

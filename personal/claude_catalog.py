@@ -16,6 +16,38 @@ def session_id(value):
         return None
 
 
+def recent_prompts(path, size, span=2 << 20):
+    """User requests from the last `span` bytes, for sessions whose start is only a greeting."""
+    found = []
+    try:
+        with path.open("rb") as f:
+            f.seek(max(0, size - span))
+            lines = f.read().split(b"\n")[1:]
+    except OSError:
+        return found
+    for line in lines:
+        if b'"type":"user"' not in line:
+            continue
+        try:
+            record = json.loads(line)
+        except (ValueError, UnicodeError):
+            continue
+        if isinstance(record, dict) and not record.get("isMeta"):
+            prompt = clean_user_prompt(record.get("message"))
+            if prompt and prompt not in found:
+                found.append(prompt)
+    return found
+
+
+def title_context(prompts, summaries=()):
+    """First non-greeting requests (stable, so titles do not churn); when the
+    readable part holds only greetings, Claude's own summaries describe it."""
+    useful = [p for p in prompts if p.lower().strip("!?., ") not in GREETINGS]
+    if not useful:
+        useful = list(summaries)[:3] or prompts
+    return " / ".join(useful[:3])[:800]
+
+
 def timestamp(value, fallback):
     try:
         if isinstance(value, (int, float)):
@@ -154,6 +186,7 @@ def catalog(home=None, proc="/proc"):
             cwd = entry.get("projectPath")
             title = entry.get("customTitle") or entry.get("summary")
             prompts = []
+            summaries = []
             sidechain = False
             for line in head.split(b"\n") + tail:
                 try:
@@ -167,15 +200,27 @@ def catalog(home=None, proc="/proc"):
                 cwd = record.get("cwd") or cwd
                 if record.get("type") == "custom-title":
                     title = record.get("customTitle") or title
-                elif not title and record.get("type") == "summary":
-                    title = record.get("summary")
+                elif record.get("type") == "summary":
+                    if isinstance(record.get("summary"), str):
+                        summaries.append(record["summary"])
+                    if not title:
+                        title = record.get("summary")
                 elif record.get("type") == "user" and not record.get("isMeta"):
                     prompt = clean_user_prompt(record.get("message"))
                     if prompt and prompt not in prompts:
                         prompts.append(prompt)
             if sidechain or not isinstance(cwd, str) or not Path(cwd).is_absolute():
                 continue
-            if not (isinstance(title, str) and title.strip()) and prompts:
+            if not any(
+                p.lower().strip("!?., ") not in GREETINGS for p in prompts
+            ) and stat.st_size > 65536:
+                prompts += recent_prompts(path, stat.st_size)
+            named = (
+                isinstance(title, str)
+                and bool(title.strip())
+                and title.lower().strip("!?., ") not in GREETINGS
+            )
+            if not named and prompts:
                 chosen = None
                 for prompt in prompts:
                     if prompt.lower().strip("!?., ") not in GREETINGS and len(prompt) >= 4:
@@ -193,6 +238,8 @@ def catalog(home=None, proc="/proc"):
                 cwd=cwd,
                 updated=timestamp(entry.get("modified"), stat.st_mtime),
                 loaded=ident in explicit_ids,
+                # Only unnamed sessions get a generated short title (session_titles.py).
+                context=None if named or not prompts else title_context(prompts, summaries),
             )
             if ident not in result or item["updated"] > result[ident]["updated"]:
                 result[ident] = item
