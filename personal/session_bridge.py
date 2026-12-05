@@ -114,6 +114,9 @@ def collect():
         # when it is open in several panes.
         all_panes = {}
         opened = opened_views(endpoint)
+        live_claude = {
+            item["herdr_pane"]: item["id"] for item in claude_items if item.get("herdr_pane")
+        }
         for agent in agents:
             ident = (
                 next(iter(bindings([agent])), None)
@@ -121,6 +124,8 @@ def collect():
                 # Not reported yet: a pane this bridge itself opened with
                 # "<agent> resume <id>" still shows that session.
                 or opened.get(agent["pane_id"])
+                # Claude's own pid file names the session running in this pane.
+                or live_claude.get(agent["pane_id"])
             )
             if ident:
                 all_panes.setdefault(ident, []).append(agent["pane_id"])

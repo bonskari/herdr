@@ -140,6 +140,34 @@ def running_claude_info(proc="/proc"):
     return explicit_ids, running_cwds
 
 
+def live_sessions(root, proc="/proc"):
+    """session id -> Herdr pane ("" outside Herdr) for every running Claude.
+
+    Claude Code keeps ~/.claude/sessions/<pid>.json with the session that
+    process currently shows; it is trusted only while that pid still runs the
+    same process (procStart equals the kernel start time).
+    """
+    result = {}
+    for path in (root / "sessions").glob("*.json"):
+        try:
+            data = json.loads(path.read_text())
+            pid = int(data["pid"])
+            stat = Path(proc, str(pid), "stat").read_text()
+            if stat.rsplit(")", 1)[1].split()[19] != str(data.get("procStart")):
+                continue
+            ident = session_id(data.get("sessionId"))
+            env = Path(proc, str(pid), "environ").read_bytes().split(b"\0")
+        except (OSError, ValueError, KeyError, IndexError, TypeError):
+            continue
+        pane = next(
+            (e[len(b"HERDR_PANE_ID="):].decode() for e in env if e.startswith(b"HERDR_PANE_ID=")),
+            "",
+        )
+        if ident:
+            result[ident] = pane
+    return result
+
+
 def catalog(home=None, proc="/proc"):
     home = Path(home or Path.home())
     root = (
@@ -148,6 +176,8 @@ def catalog(home=None, proc="/proc"):
         else home / ".claude"
     )
     explicit_ids, running_cwds = running_claude_info(proc=proc)
+    live = live_sessions(root, proc=proc)
+    explicit_ids |= set(live)
     result = {}
     for project in (root / "projects").glob("*"):
         if not project.is_dir():
@@ -238,6 +268,7 @@ def catalog(home=None, proc="/proc"):
                 cwd=cwd,
                 updated=timestamp(entry.get("modified"), stat.st_mtime),
                 loaded=ident in explicit_ids,
+                herdr_pane=live.get(ident) or None,
                 # Only unnamed sessions get a generated short title (session_titles.py).
                 context=None if named or not prompts else title_context(prompts, summaries),
             )
