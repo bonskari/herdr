@@ -1,296 +1,232 @@
 #!/usr/bin/env python3
-"""Personal Herdr catalog/resume bridge. SSH uses the existing approved master."""
-
-import concurrent.futures, fcntl, hashlib, json, os, re, shlex, subprocess, sys, tempfile, time, uuid
+"""Claude + Agy + Codex extension entrypoint; delegates Codex behavior to the existing bridge."""
+import fcntl
+import json
+import shlex
+import sys
+import time
 from pathlib import Path
-
-HERE = Path(__file__).resolve().parent
-HERDR = "/home/b1s/.local/bin/herdr"
-CACHE = Path.home() / ".local/state/herdr-personal"
-CACHE.mkdir(parents=True, exist_ok=True, mode=0o700)
+import session_bridge_codex as base
+from claude_catalog import catalog as claude_catalog, session_id
+from agy_catalog import catalog as agy_catalog
 
 
-def command(args, timeout=15):
-    r = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
-    if r.returncode:
-        raise RuntimeError(r.stderr.strip()[:250] or "Command failed")
-    return r.stdout
-
-
-def api(machine, *args):
-    prefix = [HERDR] + (["--machine", machine] if machine else [])
-    output = command(prefix + list(args))
-    if not output.strip():
-        return {}
-    result = json.loads(output)
-    return result.get("result", result)
-
-
-def profiles():
-    return [
-        dict(x, ssh_target=x["target"])
-        for x in json.loads(command([HERDR, "machine", "list", "--json"]))
-        if x.get("enabled")
-    ]
-
-
-def collect():
-    from session_catalog import catalog
-
-    result = []
-    machines = [dict(id="local", label="Local", ssh_target=None)] + profiles()
-
-    def fetch(m):
-        key = "local" if m["id"] == "local" else "ssh:" + m["id"]
-        file = CACHE / (m["id"] + ".json")
-        try:
-            if key == "local":
-                items = catalog()
+def bindings(agents):
+    result = {}
+    for agent in sorted(agents, key=lambda item: item["pane_id"]):
+        ref = agent.get("agent_session") or {}
+        kind = ref.get("agent")
+        if kind not in ("claude", "agy"):
+            continue
+        value = ref.get("value")
+        if ref.get("kind") == "path" and isinstance(value, str):
+            path_obj = Path(value)
+            if kind == "claude":
+                value = path_obj.stem
             else:
-                # Use Herdr's own managed config and ControlPath, obtained from the saved profile.
-                args = ssh_args(m)
-                ensure_connection(m, args)
-                items = json.loads(
-                    command(
-                        args
-                        + [
-                            "python -c "
-                            + shlex.quote((HERE / "session_catalog.py").read_text())
-                        ],
-                        timeout=12,
-                    )
-                )
-            for x in items:
-                x.update(endpoint=key, machine=m["label"], reachable=True)
-            atomic(file, items)
-        except Exception:
-            try:
-                items = json.loads(file.read_text())
-            except (OSError, ValueError):
-                items = []
-            for x in items:
-                x["reachable"] = False
-        try:
-            machine = None if key == "local" else m["label"]
-            agents = api(machine, "agent", "list")["agents"]
-        except Exception:
-            agents = []
-        bindings = session_bindings(agents)
-        for item in items:
-            # Cached/legacy pane maps and labels are not evidence of current identity.
-            item.pop("pane", None)
-            if item["id"] in bindings:
-                item["pane"] = bindings[item["id"]]
-        return items
-
-    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
-        for items in pool.map(fetch, machines):
-            result.extend(items)
-    result.sort(key=lambda x: (-x["updated"], x["endpoint"], x["id"]))
+                # .../brain/<uuid>/.system_generated/logs/transcript.jsonl
+                for part in reversed(path_obj.parts):
+                    if session_id(part):
+                        value = part
+                        break
+        elif ref.get("kind") != "id":
+            continue
+        ident = session_id(value)
+        if ident:
+            result.setdefault(f"{kind}:{ident}", agent["pane_id"])
     return result
 
 
-def codex_session_id(agent):
-    """Use only the runtime's current native session reference, never argv or title."""
-    ref = agent.get("agent_session") or {}
-    if ref.get("agent") != "codex":
-        return None
-    value = ref.get("value")
-    if not isinstance(value, str):
-        return None
-    if ref.get("kind") == "path":
-        match = re.fullmatch(
-            r"rollout-.+-([0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})\.jsonl",
-            Path(value).name,
-        )
-        if not match:
-            return None
-        value = match[1]
-    elif ref.get("kind") != "id":
-        return None
-    try:
-        return str(uuid.UUID(value))
-    except ValueError:
-        return None
+def sync_pane_titles(machine, agents, items):
+    """Ensure bound Herdr panes have a descriptive Agent · Title label."""
+    by_pane = {item["pane"]: item for item in items if item.get("pane")}
+    for agent in agents:
+        pane_id = agent.get("pane_id")
+        item = by_pane.get(pane_id)
+        if not item:
+            continue
+        desired = item.get("title") or ""
+        current_title = agent.get("title") or ""
+        stripped = agent.get("terminal_title_stripped") or ""
+        if desired and current_title != desired and (
+            not stripped
+            or "@" in stripped
+            or not stripped.startswith(("Agy · ", "Claude · ", "Codex · "))
+        ):
+            try:
+                base.api(machine, "pane", "rename", pane_id, desired)
+            except Exception:
+                pass
 
 
-def session_bindings(agents):
-    bindings = {}
-    for agent in sorted(agents, key=lambda x: x["pane_id"]):
-        ident = codex_session_id(agent)
-        if ident:
-            # Multiple views of the same thread are fine; one stable target is enough.
-            bindings.setdefault(ident, agent["pane_id"])
-    return bindings
-
-
-def synchronize():
-    # Discovery must not start, resume, interrupt or replace a live conversation.
-    # Opening a saved item is the only path allowed to create a new view.
-    return collect()
-
-
-def atomic(path, data):
-    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as f:
-        json.dump(data, f, ensure_ascii=False)
-        tmp = Path(f.name)
-    tmp.chmod(0o600)
-    tmp.replace(path)
-
-
-def ssh_args(profile):
-    config = Path(
-        os.environ.get(
-            "HERDR_CONFIG_PATH", str(Path.home() / ".config/herdr/config.toml")
-        )
-    )
-    namespace = str(config.absolute()).encode() + b"\0" + profile["ssh_target"].encode()
-    prefix = hashlib.sha256(namespace).hexdigest()[:24]
-    control = f"/tmp/hssh-{os.getuid()}/{prefix}-%C"
-    return [
-        "ssh",
-        "-C",
-        "-S",
-        control,
-        "-o",
-        "ControlMaster=auto",
-        "-o",
-        "ControlPersist=600",
-        "-o",
-        "BatchMode=yes",
-        "-o",
-        "StrictHostKeyChecking=yes",
-        "-o",
-        "ConnectTimeout=5",
-        "-o",
-        "ServerAliveInterval=15",
-        "-o",
-        "ServerAliveCountMax=4",
-        profile["ssh_target"],
+def bind_unreported_agents(machine, agents, items, prefix):
+    """If a live Herdr pane runs agy/claude without agent_session reported yet, bind the newest loaded item."""
+    bound_panes = {item.get("pane") for item in items if item.get("pane")}
+    agent_kind = prefix.rstrip(":")
+    unreported = [
+        a
+        for a in sorted(agents, key=lambda x: x["pane_id"])
+        if a.get("agent") == agent_kind
+        and not (a.get("agent_session") or {}).get("value")
+        and a["pane_id"] not in bound_panes
     ]
-
-
-def ensure_connection(profile, args):
-    # Reuse Herdr's master. Only this explicitly configured host uses our Bitwarden item.
-    check = subprocess.run(
-        args[:-1] + ["-O", "check", args[-1]], capture_output=True, timeout=7
-    )
-    if check.returncode == 0:
-        return
-    if profile["ssh_target"] != "b1s@192.168.50.5":
-        return
-    with tempfile.TemporaryDirectory(prefix="herdr-personal-auth-") as folder:
-        askpass = Path(folder) / "askpass"
-        askpass.write_text(
-            '#!/bin/sh\ncase "$1" in\n *assword*) exec /home/b1s/.local/bin/bw-ready get password 24f2150c-c988-4267-87ef-b462009e2ddc ;;\n *) exit 1 ;;\nesac\n'
+    for agent in unreported:
+        cwd = agent.get("cwd") or agent.get("foreground_cwd")
+        candidate = next(
+            (
+                item
+                for item in items
+                if item["id"].startswith(prefix)
+                and not item.get("pane")
+                and (not cwd or item.get("cwd") == cwd)
+            ),
+            None,
+        ) or next(
+            (
+                item
+                for item in items
+                if item["id"].startswith(prefix) and not item.get("pane")
+            ),
+            None,
         )
-        askpass.chmod(0o700)
-        env = os.environ.copy()
-        env.update(
-            SSH_ASKPASS=str(askpass),
-            SSH_ASKPASS_REQUIRE="force",
-            DISPLAY=env.get("DISPLAY") or ":0",
-        )
-        subprocess.run(
-            ["ssh", "-o", "BatchMode=no", "-N", "-f"] + args[1:],
-            env=env,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            start_new_session=True,
-            timeout=20,
-        )
+        if candidate:
+            candidate["pane"] = agent["pane_id"]
+            candidate["loaded"] = True
+            ident = candidate["id"].removeprefix(prefix)
+            source = (
+                "herdr:antigravity_cli"
+                if agent_kind == "agy"
+                else f"herdr:{agent_kind}"
+            )
+            try:
+                base.api(
+                    machine,
+                    "pane",
+                    "report-agent-session",
+                    agent["pane_id"],
+                    "--source",
+                    source,
+                    "--agent",
+                    agent_kind,
+                    "--agent-session-id",
+                    ident,
+                )
+            except Exception:
+                pass
 
 
-def links(endpoint, pane):
-    machine = (
-        None
-        if endpoint == "local"
-        else next(x["label"] for x in profiles() if "ssh:" + x["id"] == endpoint)
-    )
-    text = command(
-        [HERDR]
-        + (["--machine", machine] if machine else [])
-        + [
-            "pane",
-            "read",
-            pane,
-            "--source",
-            "recent-unwrapped",
-            "--lines",
-            "250",
-            "--raw",
-        ]
-    )
-    # pane read returns a JSON response; decode text without losing OSC8 metadata.
+def fetch_catalog_for_machine(machine, prefix, local_fn, script_name):
+    endpoint = "local" if machine["id"] == "local" else "ssh:" + machine["id"]
+    cache = base.CACHE / f"{prefix}-{machine['id']}.json"
     try:
-        data = json.loads(text)
-        result = data.get("result", data)
-        text = (
-            result.get("text") or result.get("content") or result.get("output") or text
+        if endpoint == "local":
+            items = local_fn()
+        else:
+            args = base.ssh_args(machine)
+            base.ensure_connection(machine, args)
+            source = (Path(__file__).parent / script_name).read_text()
+            items = json.loads(
+                base.command(args + ["python -c " + shlex.quote(source)], timeout=12)
+            )
+        for item in items:
+            item.update(endpoint=endpoint, machine=machine["label"], reachable=True)
+        base.atomic(cache, items)
+    except Exception:
+        try:
+            items = json.loads(cache.read_text())
+        except (OSError, ValueError):
+            items = []
+        for item in items:
+            item["reachable"] = False
+    return items
+
+
+def collect():
+    result = base.collect()
+    for item in result:
+        title = item.get("title") or "Untitled"
+        if not title.startswith(("Codex · ", "Claude · ", "Agy · ")):
+            item["title"] = "Codex · " + title
+
+    machines = [dict(id="local", label="Local", ssh_target=None)] + base.profiles()
+    for machine in machines:
+        endpoint = "local" if machine["id"] == "local" else "ssh:" + machine["id"]
+        claude_items = fetch_catalog_for_machine(
+            machine, "claude", claude_catalog, "claude_catalog.py"
         )
-    except ValueError:
-        pass
-    return extract_links(text)
-
-
-def extract_links(text):
-    found = []
-    for url in re.findall(r"\x1b\]8;[^;]*;([^\x1b\x07]+)", text):
-        if url.startswith(("https://", "http://")):
-            found.append(url)
-    plain = re.sub(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)", "", text)
-    plain = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", plain)
-    found.extend(
-        x.rstrip(".,;)]}") for x in re.findall(r'https?://[^\s<>"\x1b\x07]+', plain)
-    )
-    return list(dict.fromkeys(found))
-
-
-def codex_resume_command(ident):
-    """Select a destination-host CLI without changing its shared app-server."""
-    override = os.environ.get("HERDR_CODEX_BIN")
-    if override:
-        if not Path(override).is_absolute() or any(ord(c) < 32 for c in override):
-            raise ValueError("HERDR_CODEX_BIN must be an absolute executable path")
-        executable = shlex.quote(override)
-    else:
-        executable = '"$HOME/.codex/packages/app-server-daemon/current/bin/codex"'
-    return (
-        executable
-        + ' --remote "unix://$HOME/.codex/app-server-control/app-server-control.sock" resume '
-        + shlex.quote(ident)
+        agy_items = fetch_catalog_for_machine(
+            machine, "agy", agy_catalog, "agy_catalog.py"
+        )
+        combined = claude_items + agy_items
+        try:
+            agents = base.api(
+                None if endpoint == "local" else machine["label"], "agent", "list"
+            )["agents"]
+        except Exception:
+            agents = []
+        current = bindings(agents)
+        for item in combined:
+            item.pop("pane", None)
+            if item["id"] in current:
+                item["pane"] = current[item["id"]]
+                item["loaded"] = True
+        machine_arg = None if endpoint == "local" else machine["label"]
+        bind_unreported_agents(machine_arg, agents, claude_items, "claude:")
+        bind_unreported_agents(machine_arg, agents, agy_items, "agy:")
+        host_codex = [x for x in result if x.get("endpoint") == endpoint]
+        sync_pane_titles(machine_arg, agents, host_codex + combined)
+        result.extend(combined)
+    return sorted(
+        result, key=lambda item: (-item["updated"], item["endpoint"], item["id"])
     )
 
 
-def resume(endpoint, ident, focus=True):
-    with (CACHE / "resume.lock").open("w") as lock:
+def resume(endpoint, ident):
+    if not ident.startswith(("claude:", "agy:")):
+        return base.resume(endpoint, ident)
+    is_agy = ident.startswith("agy:")
+    prefix = "agy:" if is_agy else "claude:"
+    binary = "agy" if is_agy else "claude"
+    flag = "--conversation" if is_agy else "--resume"
+    native = session_id(ident.removeprefix(prefix))
+    if not native:
+        raise ValueError(f"Invalid {binary} session ID")
+    with (base.CACHE / "resume.lock").open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        items = collect()
-        entry = next(x for x in items if x["endpoint"] == endpoint and x["id"] == ident)
-        if not entry.get("reachable"):
+        entry = next(
+            item
+            for item in collect()
+            if item["endpoint"] == endpoint and item["id"] == ident
+        )
+        if not entry["reachable"]:
             raise RuntimeError(entry["machine"] + " is offline")
         machine = None if endpoint == "local" else entry["machine"]
-        mapping = CACHE / "panes.json"
+        agents = base.api(machine, "agent", "list")["agents"]
+        pane = bindings(agents).get(ident) or entry.get("pane")
+        mapping = base.CACHE / f"{binary}-panes.json"
         try:
             known = json.loads(mapping.read_text())
         except (OSError, ValueError):
             known = {}
         key = endpoint + "/" + ident
-        agents = api(machine, "agent", "list")["agents"]
-        pane = session_bindings(agents).get(ident)
         live = {agent["pane_id"] for agent in agents}
-        previous = known.get(key)
-        previous_pane = (
-            previous.get("pane_id") if isinstance(previous, dict) else previous
-        )
-        if pane is None and previous_pane in live:
+        if pane is None and known.get(key) in live and not is_agy:
             raise RuntimeError(
-                "Existing view has no current Codex session ID; refusing to select it by title or launch command"
+                f"Existing view has no verified current {binary} session ID"
             )
         if pane not in live:
-            # Validate the opt-in before creating a workspace. Paths resolve on its host.
-            cmd = codex_resume_command(ident)
-            created = api(
+            check = (
+                f"command -v {binary} >/dev/null && test -d "
+                + shlex.quote(entry["cwd"])
+            )
+            if machine is None:
+                base.command(["sh", "-lc", check])
+            else:
+                profile = next(
+                    m for m in base.profiles() if "ssh:" + m["id"] == endpoint
+                )
+                base.command(base.ssh_args(profile) + [check])
+            created = base.api(
                 machine,
                 "workspace",
                 "create",
@@ -301,28 +237,37 @@ def resume(endpoint, ident, focus=True):
                 "--no-focus",
             )
             pane = created["root_pane"]["pane_id"]
-            api(machine, "pane", "run", pane, cmd)
-            known[key] = {"pane_id": pane, "thread_id": ident, "version": 2}
-            atomic(mapping, known)
-        if focus:
-            api(machine, "workspace", "focus", pane.split(":")[0])
+            known[key] = pane
+            base.atomic(mapping, known)
+            base.api(
+                machine,
+                "pane",
+                "run",
+                pane,
+                f"{binary} {flag} " + shlex.quote(native),
+            )
+        base.api(machine, "workspace", "focus", pane.split(":")[0])
         return dict(endpoint=endpoint, pane=pane)
+
+
+def main():
+    action = sys.argv[1:2]
+    if action == ["links"]:
+        result = base.links(*sys.argv[2:])
+    elif action == ["resume"]:
+        result = resume(*sys.argv[2:])
+    elif action == ["watch"]:
+        while True:
+            print(json.dumps(collect(), ensure_ascii=False), flush=True)
+            time.sleep(20)
+    else:
+        result = collect()
+    print(json.dumps(result, ensure_ascii=False))
 
 
 if __name__ == "__main__":
     try:
-        if sys.argv[1:2] == ["watch"]:
-            while True:
-                print(json.dumps(collect(), ensure_ascii=False), flush=True)
-                time.sleep(20)
-        elif sys.argv[1:2] == ["sync"]:
-            print(json.dumps(synchronize(), ensure_ascii=False))
-        elif sys.argv[1:2] == ["links"]:
-            print(json.dumps(links(*sys.argv[2:]), ensure_ascii=False))
-        elif sys.argv[1:2] == ["resume"]:
-            print(json.dumps(resume(*sys.argv[2:])))
-        else:
-            print(json.dumps(collect(), ensure_ascii=False))
-    except Exception as e:
-        print(str(e), file=sys.stderr)
+        main()
+    except Exception as error:
+        print(str(error), file=sys.stderr)
         sys.exit(1)
