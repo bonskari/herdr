@@ -59,62 +59,6 @@ def sync_pane_titles(machine, agents, items):
                 pass
 
 
-def bind_unreported_agents(machine, agents, items, prefix):
-    """If a live Herdr pane runs agy/claude without agent_session reported yet, bind the newest loaded item."""
-    bound_panes = {item.get("pane") for item in items if item.get("pane")}
-    agent_kind = prefix.rstrip(":")
-    unreported = [
-        a
-        for a in sorted(agents, key=lambda x: x["pane_id"])
-        if a.get("agent") == agent_kind
-        and not (a.get("agent_session") or {}).get("value")
-        and a["pane_id"] not in bound_panes
-    ]
-    for agent in unreported:
-        cwd = agent.get("cwd") or agent.get("foreground_cwd")
-        candidate = next(
-            (
-                item
-                for item in items
-                if item["id"].startswith(prefix)
-                and not item.get("pane")
-                and (not cwd or item.get("cwd") == cwd)
-            ),
-            None,
-        ) or next(
-            (
-                item
-                for item in items
-                if item["id"].startswith(prefix) and not item.get("pane")
-            ),
-            None,
-        )
-        if candidate:
-            candidate["pane"] = agent["pane_id"]
-            candidate["loaded"] = True
-            ident = candidate["id"].removeprefix(prefix)
-            source = (
-                "herdr:antigravity_cli"
-                if agent_kind == "agy"
-                else f"herdr:{agent_kind}"
-            )
-            try:
-                base.api(
-                    machine,
-                    "pane",
-                    "report-agent-session",
-                    agent["pane_id"],
-                    "--source",
-                    source,
-                    "--agent",
-                    agent_kind,
-                    "--agent-session-id",
-                    ident,
-                )
-            except Exception:
-                pass
-
-
 def fetch_catalog_for_machine(machine, prefix, local_fn, script_name):
     endpoint = "local" if machine["id"] == "local" else "ssh:" + machine["id"]
     cache = base.CACHE / f"{prefix}-{machine['id']}.json"
@@ -171,8 +115,6 @@ def collect():
                 item["pane"] = current[item["id"]]
                 item["loaded"] = True
         machine_arg = None if endpoint == "local" else machine["label"]
-        bind_unreported_agents(machine_arg, agents, claude_items, "claude:")
-        bind_unreported_agents(machine_arg, agents, agy_items, "agy:")
         host_codex = [x for x in result if x.get("endpoint") == endpoint]
         sync_pane_titles(machine_arg, agents, host_codex + combined)
         result.extend(combined)
@@ -213,6 +155,12 @@ def resume(endpoint, ident):
         if pane is None and known.get(key) in live and not is_agy:
             raise RuntimeError(
                 f"Existing view has no verified current {binary} session ID"
+            )
+        if pane not in live and entry.get("loaded"):
+            # A live process already has this conversation open outside any
+            # verified Herdr pane; a second resume would fork the transcript.
+            raise RuntimeError(
+                f"{entry['title']} is already open in another process"
             )
         if pane not in live:
             check = (

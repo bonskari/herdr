@@ -203,16 +203,6 @@ def catalog(home=None, proc="/proc"):
         )
 
     items = sorted(result.values(), key=lambda item: -item["updated"])
-    # If there are live agy processes that did not pass --conversation <id>,
-    # match the most recently active transcripts to those live processes.
-    unmatched = max(0, running_count - sum(1 for item in items if item["loaded"]))
-    for item in items:
-        if unmatched <= 0:
-            break
-        if not item["loaded"]:
-            item["loaded"] = True
-            unmatched -= 1
-
     return items
 
 

@@ -198,13 +198,8 @@ def catalog(home=None, proc="/proc"):
                 result[ident] = item
 
     items = sorted(result.values(), key=lambda item: -item["updated"])
-    remaining_cwds = list(running_cwds)
-    for item in items:
-        if not remaining_cwds:
-            break
-        if not item["loaded"] and item["cwd"] in remaining_cwds:
-            item["loaded"] = True
-            remaining_cwds.remove(item["cwd"])
+    # Only an explicit session ID in a live process marks a session loaded;
+    # guessing by working directory bound panes to the wrong conversation.
     return items
 
 

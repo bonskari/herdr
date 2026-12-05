@@ -1,7 +1,7 @@
 import json, os, sqlite3, subprocess, sys, tempfile, unittest
 from pathlib import Path
 from unittest.mock import patch
-import session_bridge as bridge
+import session_bridge_codex as bridge
 
 FIRST = "11111111-1111-4111-8111-111111111111"
 SECOND = "22222222-2222-4222-8222-222222222222"
