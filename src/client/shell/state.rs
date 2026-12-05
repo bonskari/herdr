@@ -87,6 +87,8 @@ pub(super) struct ShellHitMap {
     pub(super) saved_toggle: Rect,
     pub(super) saved_rows: Vec<(Rect, usize)>,
     pub(super) active_saved_rows: Vec<(Rect, String, String, String)>,
+    /// Rows whose session is known: (rect, endpoint key, session id), for pinning.
+    pub(super) session_rows: Vec<(Rect, String, String)>,
     pub(super) machines: Vec<MachineHit>,
     pub(super) workspaces: Vec<WorkspaceHit>,
     pub(super) workspace_body: Rect,

@@ -110,7 +110,18 @@ def collect():
         except Exception:
             agents = []
         current = bindings(agents)
+        # Every pane per session, so the sidebar lists a conversation once even
+        # when it is open in several panes.
+        all_panes = {}
+        for agent in agents:
+            ident = next(iter(bindings([agent])), None) or base.codex_session_id(agent)
+            if ident:
+                all_panes.setdefault(ident, []).append(agent["pane_id"])
+        for item in result:
+            if item.get("endpoint") == endpoint:
+                item["panes"] = all_panes.get(item["id"], [])
         for item in combined:
+            item["panes"] = all_panes.get(item["id"], [])
             item.pop("pane", None)
             if item["id"] in current:
                 item["pane"] = current[item["id"]]
@@ -122,82 +133,88 @@ def collect():
         host_codex = [x for x in result if x.get("endpoint") == endpoint]
         sync_pane_titles(machine_arg, agents, host_codex + combined)
         result.extend(combined)
+    pins = pinned_keys()
+    for item in result:
+        item["pinned"] = item["endpoint"] + "/" + item["id"] in pins
     return sorted(
         result, key=lambda item: (-item["updated"], item["endpoint"], item["id"])
     )
 
 
+PINS = base.CACHE / "pins.json"  # ["<endpoint>/<id>", ...] shown first in the sidebar
+
+
+def pinned_keys():
+    try:
+        return set(json.loads(PINS.read_text()))
+    except (OSError, ValueError):
+        return set()
+
+
+def toggle_pin(endpoint, ident):
+    pins = pinned_keys() ^ {endpoint + "/" + ident}
+    base.atomic(PINS, sorted(pins))
+    return dict(endpoint=endpoint, id=ident, pinned=endpoint + "/" + ident in pins)
+
+
+VIEWS = base.CACHE / "views.json"  # "<endpoint>/<id>" -> pane this bridge opened
+
+
+def resume_command(ident):
+    """Shell command that opens the conversation in a new pane."""
+    if ident.startswith("claude:"):
+        return "claude --resume " + shlex.quote(session_id(ident.removeprefix("claude:")))
+    if ident.startswith("agy:"):
+        return "agy --conversation " + shlex.quote(session_id(ident.removeprefix("agy:")))
+    return base.codex_resume_command(ident)
+
+
 def resume(endpoint, ident):
-    if not ident.startswith(("claude:", "agy:")):
-        return base.resume(endpoint, ident)
-    is_agy = ident.startswith("agy:")
-    prefix = "agy:" if is_agy else "claude:"
-    binary = "agy" if is_agy else "claude"
-    flag = "--conversation" if is_agy else "--resume"
-    native = session_id(ident.removeprefix(prefix))
-    if not native:
-        raise ValueError(f"Invalid {binary} session ID")
+    """Show a conversation. One click must never open it twice, so in order:
+
+    1. a pane that reports this session ID -> focus it
+    2. a pane this bridge opened for it earlier and that still exists
+       (its agent may not have reported the ID yet) -> focus it
+    3. a Claude/Agy session already running outside Herdr -> refuse; a second
+       process would write to the same transcript (Codex threads live in the
+       shared app-server, so another view of them is safe)
+    4. otherwise open a new workspace running the resume command
+    The lock makes rapid repeated clicks wait for, then reuse, the first view.
+    """
+    if (ident.startswith(("claude:", "agy:"))
+            and not session_id(ident.split(":", 1)[1])):
+        raise ValueError("Invalid session ID")
     with (base.CACHE / "resume.lock").open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         entry = next(
-            item
-            for item in collect()
+            item for item in collect()
             if item["endpoint"] == endpoint and item["id"] == ident
         )
         if not entry["reachable"]:
             raise RuntimeError(entry["machine"] + " is offline")
         machine = None if endpoint == "local" else entry["machine"]
         agents = base.api(machine, "agent", "list")["agents"]
-        pane = bindings(agents).get(ident) or entry.get("pane")
-        mapping = base.CACHE / f"{binary}-panes.json"
+        panes = {p["pane_id"] for p in base.api(machine, "pane", "list")["panes"]}
         try:
-            known = json.loads(mapping.read_text())
+            views = json.loads(VIEWS.read_text())
         except (OSError, ValueError):
-            known = {}
+            views = {}
         key = endpoint + "/" + ident
-        live = {agent["pane_id"] for agent in agents}
-        if pane is None and known.get(key) in live and not is_agy:
-            raise RuntimeError(
-                f"Existing view has no verified current {binary} session ID"
-            )
-        if pane not in live and entry.get("loaded"):
-            # A live process already has this conversation open outside any
-            # verified Herdr pane; a second resume would fork the transcript.
-            raise RuntimeError(
-                f"{entry['title']} is already open in another process"
-            )
-        if pane not in live:
-            check = (
-                f"command -v {binary} >/dev/null && test -d "
-                + shlex.quote(entry["cwd"])
-            )
-            if machine is None:
-                base.command(["sh", "-lc", check])
-            else:
-                profile = next(
-                    m for m in base.profiles() if "ssh:" + m["id"] == endpoint
-                )
-                base.command(base.ssh_args(profile) + [check])
+
+        pane = {**base.session_bindings(agents), **bindings(agents)}.get(ident)
+        if pane is None and views.get(key) in panes:
+            pane = views[key]
+        if pane is None:
+            if entry.get("loaded") and ident.startswith(("claude:", "agy:")):
+                raise RuntimeError(f"{entry['title']} is already open in another process")
             created = base.api(
-                machine,
-                "workspace",
-                "create",
-                "--label",
-                entry["title"],
-                "--cwd",
-                entry["cwd"],
-                "--no-focus",
+                machine, "workspace", "create",
+                "--label", entry["title"], "--cwd", entry["cwd"], "--no-focus",
             )
             pane = created["root_pane"]["pane_id"]
-            known[key] = pane
-            base.atomic(mapping, known)
-            base.api(
-                machine,
-                "pane",
-                "run",
-                pane,
-                f"{binary} {flag} " + shlex.quote(native),
-            )
+            base.api(machine, "pane", "run", pane, resume_command(ident))
+            views[key] = pane
+            base.atomic(VIEWS, views)
         base.api(machine, "workspace", "focus", pane.split(":")[0])
         return dict(endpoint=endpoint, pane=pane)
 
@@ -208,6 +225,8 @@ def main():
         result = base.links(*sys.argv[2:])
     elif action == ["resume"]:
         result = resume(*sys.argv[2:])
+    elif action == ["pin"]:
+        result = toggle_pin(*sys.argv[2:])
     elif action == ["watch"]:
         while True:
             print(json.dumps(collect(), ensure_ascii=False), flush=True)

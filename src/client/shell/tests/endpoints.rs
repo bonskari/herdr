@@ -2943,3 +2943,60 @@ fn personal_sidebar_edge_hover_sets_resize_pointer() {
     assert!(shapes(&moved(&mut state, divider.x)).is_empty());
     assert_eq!(shapes(&moved(&mut state, divider.x + 10)), ["default"]);
 }
+
+#[test]
+fn personal_pinned_sessions_are_listed_first_and_toggle_with_right_click() {
+    use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    state.session_center.enabled = true;
+    let mut projection = snapshot();
+    projection.agents = (0..3)
+        .map(|i| {
+            let mut a = agent(&format!("a{i}"), crate::api::schema::AgentStatus::Idle, i);
+            a.pane_id = format!("w{i}:p1");
+            a
+        })
+        .collect();
+    state.set_snapshot(Box::new(projection));
+    state.set_pane_surface(surface());
+    let entry = |i: usize| super::session_center::SavedSession {
+        endpoint: "local".into(),
+        machine: "Local".into(),
+        id: format!("claude:s{i}"),
+        title: format!("Claude · Sessio {i}"),
+        reachable: true,
+        loaded: true,
+        pane: Some(format!("w{i}:p1")),
+        panes: vec![format!("w{i}:p1")],
+        pinned: i == 2,
+    };
+    state.session_center.entries = (0..3).map(entry).collect();
+    let text = |state: &mut ClientShellState| -> Vec<String> {
+        let frame = state.compose(120, 20).expect("frame");
+        frame
+            .cells
+            .chunks(120)
+            .map(|row| row.iter().map(|c| c.symbol.as_str()).collect::<String>())
+            .collect()
+    };
+    let rows = text(&mut state);
+    assert!(rows[2].contains("Sessio 2") && rows[2].contains('📌'), "{rows:?}");
+    assert!(rows[3].contains('─'));
+    // Right-click "Sessio 0" pins it; it moves into the pinned group.
+    let row0 = state
+        .hits
+        .session_rows
+        .iter()
+        .find(|(_, _, id)| id == "claude:s0")
+        .map(|(rect, _, _)| *rect)
+        .unwrap();
+    state.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Right),
+        column: row0.x + 2,
+        row: row0.y,
+        modifiers: KeyModifiers::empty(),
+    })]);
+    let rows = text(&mut state);
+    assert!(rows[2].contains("Sessio 0") && rows[3].contains("Sessio 2"), "{rows:?}");
+    assert!(rows[4].contains('─'));
+}

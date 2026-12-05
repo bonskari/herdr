@@ -15,6 +15,12 @@ pub(super) struct SavedSession {
     pub reachable: bool,
     pub loaded: bool,
     pub pane: Option<String>,
+    /// Every pane showing this session (the bridge lists them all).
+    #[serde(default)]
+    pub panes: Vec<String>,
+    /// Pinned sessions are listed first (toggle: right-click the row).
+    #[serde(default)]
+    pub pinned: bool,
 }
 
 #[derive(Deserialize)]
@@ -81,6 +87,17 @@ impl SessionCenter {
                         .arg(endpoint)
                         .arg(id)
                         .output();
+                    if action == "pin" {
+                        // The next catalog sync (right below) carries the new pin state.
+                        if let Ok(output) = result.as_ref() {
+                            if !output.status.success() {
+                                let _ = send.send(Update::Error(
+                                    String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+                                ));
+                            }
+                        }
+                        continue;
+                    }
                     if action == "links" {
                         let update = match result {
                             Ok(output) if output.status.success() => {
@@ -146,6 +163,17 @@ impl SessionCenter {
     }
     pub fn saved(&self) -> &[SavedSession] {
         &self.filtered
+    }
+    /// Flip a session's pin now (instant feedback) and persist it via the bridge.
+    pub fn toggle_pin(&mut self, endpoint: String, id: String) {
+        for entry in &mut self.entries {
+            if entry.endpoint == endpoint && entry.id == id {
+                entry.pinned = !entry.pinned;
+            }
+        }
+        if let Some(worker) = &self.worker {
+            let _ = worker.send(("pin".into(), endpoint, id));
+        }
     }
     pub fn resume_unbound(&mut self, endpoint: String, id: String, title: &str) {
         if let Some(worker) = &self.worker {
@@ -244,7 +272,9 @@ fn format_active_agent_title(
 ) -> (String, Option<String>) {
     let prefix = agent_prefix(agent);
     if let Some(entry) = entries.iter().find(|entry| {
-        entry.endpoint == endpoint_key && entry.pane.as_deref() == Some(agent.pane_id.as_str())
+        entry.endpoint == endpoint_key
+            && (entry.pane.as_deref() == Some(agent.pane_id.as_str())
+                || entry.panes.contains(&agent.pane_id))
     }) {
         return (entry.title.clone(), Some(entry.id.clone()));
     }
@@ -366,6 +396,32 @@ impl ClientShellState {
             outcome.repaint = true;
             return true;
         }
+        if key.modifiers == KeyModifiers::CONTROL | KeyModifiers::ALT
+            && matches!(key.code, KeyCode::Char('p' | 'P'))
+        {
+            // Pin or unpin the session in the focused pane.
+            let endpoint = self.active_endpoint_id.storage_key();
+            let focused = self
+                .snapshot
+                .as_deref()
+                .and_then(|s| s.focused_pane_id.clone());
+            let target = focused.and_then(|pane| {
+                self.session_center
+                    .entries
+                    .iter()
+                    .find(|entry| {
+                        entry.endpoint == endpoint
+                            && (entry.pane.as_ref() == Some(&pane) || entry.panes.contains(&pane))
+                    })
+                    .map(|entry| entry.id.clone())
+            });
+            match target {
+                Some(id) => self.session_center.toggle_pin(endpoint, id),
+                None => self.session_center.message = "Tällä panella ei ole tunnistettua sessiota".into(),
+            }
+            outcome.repaint = true;
+            return true;
+        }
         if key.modifiers == KeyModifiers::CONTROL && key.code == KeyCode::Char('l') {
             self.session_center.open = true;
             self.session_center.selected = 0;
@@ -481,6 +537,19 @@ impl ClientShellState {
             return false;
         }
         let point = (mouse.column, mouse.row);
+        if mouse.kind == MouseEventKind::Down(MouseButton::Right) {
+            if let Some((_, endpoint, id)) = self
+                .hits
+                .session_rows
+                .iter()
+                .find(|(rect, _, _)| contains(*rect, point))
+                .cloned()
+            {
+                self.session_center.toggle_pin(endpoint, id);
+                outcome.repaint = true;
+                return true;
+            }
+        }
         if mouse.kind == MouseEventKind::Down(MouseButton::Left) {
             if let Some((_, endpoint, id, title)) = self
                 .hits
@@ -523,13 +592,34 @@ enum ActiveDisplayRow {
         pane_id: String,
         active: bool,
         text: String,
+        /// (endpoint key, session id) when the pane's session is known.
+        session: Option<(String, String)>,
+        pinned: bool,
     },
     UnboundLoaded {
         endpoint: String,
         id: String,
         title: String,
         text: String,
+        pinned: bool,
     },
+    /// Line between pinned sessions and the rest.
+    Separator,
+}
+
+impl ActiveDisplayRow {
+    fn pinned(&self) -> bool {
+        match self {
+            Self::Pane { pinned, .. } | Self::UnboundLoaded { pinned, .. } => *pinned,
+            Self::Separator => false,
+        }
+    }
+}
+
+fn is_pinned(entries: &[SavedSession], endpoint: &str, id: &str) -> bool {
+    entries
+        .iter()
+        .any(|entry| entry.pinned && entry.endpoint == endpoint && entry.id == id)
 }
 
 pub(super) fn render(
@@ -587,9 +677,16 @@ pub(super) fn render(
             for agent in &snapshot.agents {
                 let (title, matched_id) =
                     format_active_agent_title(&endpoint_key, snapshot, agent, &center.entries);
-                if let Some(id) = matched_id {
-                    rendered_ids.insert((endpoint_key.clone(), id));
+                // One row per session: a second pane on the same conversation is
+                // not listed again (clicking the row focuses the bound pane).
+                if let Some(id) = &matched_id {
+                    if !rendered_ids.insert((endpoint_key.clone(), id.clone())) {
+                        continue;
+                    }
                 }
+                let pinned = matched_id
+                    .as_deref()
+                    .is_some_and(|id| is_pinned(&center.entries, &endpoint_key, id));
                 let active = &endpoint.endpoint_id == state.active_endpoint_id && agent.focused;
                 let text = format!(
                     " {}",
@@ -605,6 +702,8 @@ pub(super) fn render(
                     pane_id: agent.pane_id.clone(),
                     active,
                     text,
+                    session: matched_id.map(|id| (endpoint_key.clone(), id)),
+                    pinned,
                 });
             }
         }
@@ -630,8 +729,15 @@ pub(super) fn render(
                 id: entry.id.clone(),
                 title: entry.title.clone(),
                 text,
+                pinned: entry.pinned,
             });
         }
+    }
+    // Pinned sessions first (stable: the rest keep their order), then a line.
+    display_rows.sort_by_key(|row| !row.pinned());
+    let pinned_count = display_rows.iter().filter(|row| row.pinned()).count();
+    if pinned_count > 0 && pinned_count < display_rows.len() {
+        display_rows.insert(pinned_count, ActiveDisplayRow::Separator);
     }
     let focused = display_rows
         .iter()
@@ -653,12 +759,25 @@ pub(super) fn render(
     {
         let rect = Rect::new(area.x, area.y + 2 + i as u16, width, 1);
         match row {
+            ActiveDisplayRow::Separator => {
+                super::render::put_text(
+                    buffer,
+                    rect.x,
+                    rect.y,
+                    rect.width,
+                    &"─".repeat(rect.width as usize),
+                    Style::default().fg(palette.surface0),
+                );
+            }
             ActiveDisplayRow::Pane {
                 endpoint_id,
                 pane_id,
                 active,
                 text,
+                session,
+                pinned,
             } => {
+                let text = if pinned { format!("{text} 📌") } else { text };
                 if active {
                     buffer.set_style(rect, Style::default().bg(palette.active_row_bg));
                 }
@@ -675,13 +794,18 @@ pub(super) fn render(
                     }),
                 );
                 hits.endpoint_agents.push((rect, endpoint_id, pane_id));
+                if let Some((endpoint, id)) = session {
+                    hits.session_rows.push((rect, endpoint, id));
+                }
             }
             ActiveDisplayRow::UnboundLoaded {
                 endpoint,
                 id,
                 title,
                 text,
+                pinned,
             } => {
+                let text = if pinned { format!("{text} 📌") } else { text };
                 super::render::put_text(
                     buffer,
                     rect.x,
@@ -690,6 +814,7 @@ pub(super) fn render(
                     &text,
                     Style::default().fg(palette.overlay0),
                 );
+                hits.session_rows.push((rect, endpoint.clone(), id.clone()));
                 hits.active_saved_rows.push((rect, endpoint, id, title));
             }
         }
@@ -778,7 +903,7 @@ pub(super) fn render(
         );
     }
     let message = if center.message.is_empty() {
-        " Ctrl+N uusi · Ctrl+G tallennetut · Ctrl+L linkit"
+        " Ctrl+N uusi · Ctrl+G tallennetut · Ctrl+L linkit · Ctrl+Alt+P kiinnitä"
     } else {
         &center.message
     };
@@ -805,6 +930,8 @@ mod tests {
             reachable: true,
             loaded: false,
             pane: pane.map(str::to_owned),
+            panes: Vec::new(),
+            pinned: false,
         };
         let mut center = SessionCenter {
             entries: vec![
