@@ -156,21 +156,21 @@ impl SessionCenter {
     }
 }
 
-/// Compact row label: a machine mark (⌂ local, ⇄ + initial for SSH) and an
-/// agent glyph replace the "Local · Claude · " text prefix.
+/// Compact row label: colour emoji for the machine (💻 local, 🌐 + initial for
+/// SSH) and the agent replace the "Local · Claude · " text prefix.
 fn compact_label(machine: &str, local: bool, title: &str) -> String {
     let (glyph, rest) = match title.split_once(" · ") {
-        Some(("Claude", rest)) => ("✳", rest),
-        Some(("Codex", rest)) => ("◎", rest),
-        Some(("Agy", rest)) => ("▲", rest),
-        Some(("Gemini", rest)) => ("✦", rest),
-        Some(("OpenCode", rest)) => ("◆", rest),
+        Some(("Claude", rest)) => ("🧡", rest),
+        Some(("Codex", rest)) => ("🤖", rest),
+        Some(("Agy", rest)) => ("🚀", rest),
+        Some(("Gemini", rest)) => ("💎", rest),
+        Some(("OpenCode", rest)) => ("📦", rest),
         _ => ("", title),
     };
     let mark = if local {
-        "⌂".to_owned()
+        "💻".to_owned()
     } else {
-        format!("⇄{}", machine.chars().next().unwrap_or('?'))
+        format!("🌐{}", machine.chars().next().unwrap_or('?'))
     };
     format!("{mark}{glyph} {rest}")
 }
@@ -816,9 +816,9 @@ mod tests {
     }
     #[test]
     fn compact_label_replaces_machine_and_agent_text_with_icons() {
-        assert_eq!(compact_label("Local", true, "Claude · Otsikko"), "⌂✳ Otsikko");
-        assert_eq!(compact_label("Asus", false, "Agy · X"), "⇄A▲ X");
-        assert_eq!(compact_label("Local", true, "Ilman etuliitettä"), "⌂ Ilman etuliitettä");
+        assert_eq!(compact_label("Local", true, "Claude · Otsikko"), "💻🧡 Otsikko");
+        assert_eq!(compact_label("Asus", false, "Agy · X"), "🌐A🚀 X");
+        assert_eq!(compact_label("Local", true, "Ilman etuliitettä"), "💻 Ilman etuliitettä");
     }
     #[test]
     fn endpoints_keep_machine_identity_and_reject_invalid_keys() {
