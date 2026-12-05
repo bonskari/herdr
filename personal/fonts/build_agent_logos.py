@@ -5,10 +5,11 @@ Logos come from simple-icons (CC0 paths; trademarks of their owners) and are
 fetched at build time. Glyphs live in Supplementary PUA-B so they never
 collide with Nerd Font icons. Each agent has one glyph per status, the status
 shown as a corner badge on the logo:
-  U+100000 + 16*agent + state
+  U+100000 + 16*agent + 8*remote + state
   agent: 1 Claude, 2 OpenAI (Codex), 3 Gemini (Agy)
   state: 0 idle (dimmed, no badge), 1 working (yellow), 2 blocked (red),
          3 done (green)
+  remote: 1 adds a blue dot in the upper left corner (session on an SSH machine)
 Usage: build_agent_logos.py OUT.ttf
 """
 import sys
@@ -29,6 +30,7 @@ AGENTS = [  # agent index, simple-icons slug, colour on a dark sidebar
     (3, "googlegemini", (0x8E, 0x75, 0xB2)),
 ]
 DIM = (0x6C, 0x70, 0x86)
+REMOTE = (0x89, 0xB4, 0xFA)
 BADGES = {1: (0xF9, 0xE2, 0xAF), 2: (0xF3, 0x8B, 0xA8), 3: (0xA6, 0xE3, 0xA1)}
 UPM, ASC, DESC = 1000, 800, -200
 SIZE = 820  # logo height in font units; centred on the line
@@ -50,12 +52,16 @@ def glyph(d):
     return pen.glyph()
 
 
-def badge():
-    """Filled circle in the lower right corner of the logo box."""
+def badge(right=True):
+    """Filled circle in the lower right (status) or upper left (remote) corner."""
     pen = TTGlyphPen(None)
     r = SIZE * 0.2
-    cx = (UPM + SIZE) / 2 - r * 0.6
-    cy = (ASC + DESC - SIZE) / 2 + r * 0.6
+    if right:
+        cx = (UPM + SIZE) / 2 - r * 0.6
+        cy = (ASC + DESC - SIZE) / 2 + r * 0.6
+    else:
+        cx = (UPM - SIZE) / 2 + r * 0.6
+        cy = (ASC + DESC + SIZE) / 2 - r * 0.6
     k = 0.5523 * r
     cu = Cu2QuPen(pen, 1.0)
     cu.moveTo((cx + r, cy))
@@ -68,24 +74,28 @@ def badge():
 
 
 def main(out):
-    colours = [DIM] + list(BADGES.values()) + [c for _, _, c in AGENTS]
+    colours = [DIM, REMOTE] + list(BADGES.values()) + [c for _, _, c in AGENTS]
     index = {c: i for i, c in enumerate(colours)}
-    glyphs = {".notdef": TTGlyphPen(None).glyph(), "badge": badge()}
-    order = [".notdef", "badge"]
+    glyphs = {".notdef": TTGlyphPen(None).glyph(), "badge": badge(), "remote": badge(False)}
+    order = [".notdef", "badge", "remote"]
     cmap, layers = {}, {}
     for agent, slug, colour in AGENTS:
         base = f"logo{agent}"
         glyphs[base] = glyph(svg_path(slug))
         order.append(base)
-        for state in range(4):
-            name = f"logo{agent}_{state}"
-            glyphs[name] = glyphs[base]
-            order.append(name)
-            cmap[0x100000 + 16 * agent + state] = name
-            if state == 0:
-                layers[name] = [(base, index[DIM])]
-            else:
-                layers[name] = [(base, index[colour]), ("badge", index[BADGES[state]])]
+        for remote in (0, 1):
+            for state in range(4):
+                name = f"logo{agent}_{remote}_{state}"
+                glyphs[name] = glyphs[base]
+                order.append(name)
+                cmap[0x100000 + 16 * agent + 8 * remote + state] = name
+                if state == 0:
+                    paint = [(base, index[DIM])]
+                else:
+                    paint = [(base, index[colour]), ("badge", index[BADGES[state]])]
+                if remote:
+                    paint.append(("remote", index[REMOTE]))
+                layers[name] = paint
     fb = FontBuilder(UPM, isTTF=True)
     fb.setupGlyphOrder(order)
     fb.setupCharacterMap(cmap)

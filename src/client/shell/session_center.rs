@@ -156,9 +156,9 @@ impl SessionCenter {
     }
 }
 
-/// Compact row label: the agent logo with its status badge (AgentLogos font,
-/// see personal/fonts) and a machine mark (💻 local, 🌐 + initial for SSH)
-/// replace the "Local · Claude · " text and the separate status dot.
+/// Compact row label: the agent logo (AgentLogos font, see personal/fonts)
+/// carries the status badge and, for SSH machines, a remote dot; it replaces
+/// the "Local · Claude · " text and the separate status dot.
 fn compact_label(
     machine: &str,
     local: bool,
@@ -180,18 +180,18 @@ fn compact_label(
         AgentStatus::Done => 3,
     };
     // A logo overflows into the following space, so it is always followed by one.
-    let logo = agent
-        .and_then(|agent| char::from_u32(0x10_0000 + 16 * agent + state))
-        .map_or_else(
-            || status_icon(status, crate::config::StatusIndicatorStyle::Dots).to_owned(),
-            String::from,
-        );
-    let mark = if local {
-        "💻".to_owned()
-    } else {
-        format!("🌐{}", machine.chars().next().unwrap_or('?'))
-    };
-    format!("{logo} {mark} {rest}")
+    let remote = if local { 0 } else { 8 };
+    match agent.and_then(|agent| char::from_u32(0x10_0000 + 16 * agent + remote + state)) {
+        Some(logo) => format!("{logo} {rest}"),
+        None if local => format!(
+            "{} {rest}",
+            status_icon(status, crate::config::StatusIndicatorStyle::Dots)
+        ),
+        None => format!(
+            "{} {machine} · {rest}",
+            status_icon(status, crate::config::StatusIndicatorStyle::Dots)
+        ),
+    }
 }
 
 fn endpoint_id(key: &str) -> Option<ClientEndpointId> {
@@ -847,15 +847,15 @@ mod tests {
         use crate::api::schema::AgentStatus;
         assert_eq!(
             compact_label("Local", true, "Claude · Otsikko", AgentStatus::Working),
-            "\u{100011} 💻 Otsikko"
+            "\u{100011} Otsikko"
         );
         assert_eq!(
             compact_label("Asus", false, "Agy · X", AgentStatus::Idle),
-            "\u{100030} 🌐A X"
+            "\u{100038} X"
         );
         assert_eq!(
             compact_label("Local", true, "Ilman etuliitettä", AgentStatus::Blocked),
-            "● 💻 Ilman etuliitettä"
+            "● Ilman etuliitettä"
         );
     }
     #[test]
