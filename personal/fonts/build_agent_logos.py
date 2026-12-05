@@ -12,6 +12,7 @@ shown as a corner badge on the logo:
   remote: 1 adds a blue dot in the upper left corner (session on an SSH machine)
 Usage: build_agent_logos.py OUT.ttf
 """
+import os
 import sys
 import urllib.request
 import xml.etree.ElementTree as ET
@@ -113,7 +114,11 @@ def main(out):
     fb.setupPost()
     fb.font["COLR"] = buildCOLR(layers)
     fb.font["CPAL"] = buildCPAL([[(r / 255, g / 255, b / 255, 1.0) for r, g, b in colours]])
-    fb.save(out)
+    # Replace atomically: a terminal that has the old file mapped must not
+    # read glyphs from a file rewritten underneath it.
+    tmp = out + ".tmp"
+    fb.save(tmp)
+    os.replace(tmp, out)
 
 
 if __name__ == "__main__":

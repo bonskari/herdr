@@ -113,18 +113,29 @@ def collect():
         # Every pane per session, so the sidebar lists a conversation once even
         # when it is open in several panes.
         all_panes = {}
+        opened = opened_views(endpoint)
         for agent in agents:
-            ident = next(iter(bindings([agent])), None) or base.codex_session_id(agent)
+            ident = (
+                next(iter(bindings([agent])), None)
+                or base.codex_session_id(agent)
+                # Not reported yet: a pane this bridge itself opened with
+                # "<agent> resume <id>" still shows that session.
+                or opened.get(agent["pane_id"])
+            )
             if ident:
                 all_panes.setdefault(ident, []).append(agent["pane_id"])
         for item in result:
             if item.get("endpoint") == endpoint:
                 item["panes"] = all_panes.get(item["id"], [])
+                if item["panes"] and not item.get("pane"):
+                    item.update(pane=item["panes"][0], loaded=True)
         for item in combined:
             item["panes"] = all_panes.get(item["id"], [])
             item.pop("pane", None)
             if item["id"] in current:
                 item["pane"] = current[item["id"]]
+            elif item["panes"]:
+                item["pane"] = item["panes"][0]
                 item["loaded"] = True
         machine_arg = None if endpoint == "local" else machine["label"]
         newest = sorted(combined, key=lambda item: -item["updated"])[:30]
@@ -158,6 +169,22 @@ def toggle_pin(endpoint, ident):
 
 
 VIEWS = base.CACHE / "views.json"  # "<endpoint>/<id>" -> pane this bridge opened
+
+
+def opened_views(endpoint):
+    """pane -> session id for panes this bridge opened (current and older records)."""
+    result = {}
+    for name in ("panes.json", "claude-panes.json", "agy-panes.json", "views.json"):
+        try:
+            records = json.loads((base.CACHE / name).read_text())
+        except (OSError, ValueError):
+            continue
+        for key, value in records.items():
+            pane = value.get("pane_id") if isinstance(value, dict) else value
+            prefix, _, ident = key.partition("/")
+            if prefix == endpoint and isinstance(pane, str):
+                result[pane] = ident
+    return result
 
 
 def resume_command(ident):
@@ -202,6 +229,8 @@ def resume(endpoint, ident):
         key = endpoint + "/" + ident
 
         pane = {**base.session_bindings(agents), **bindings(agents)}.get(ident)
+        if pane is None and entry.get("pane") in panes:
+            pane = entry["pane"]  # a pane this bridge opened, not reported yet
         if pane is None and views.get(key) in panes:
             pane = views[key]
         if pane is None:
