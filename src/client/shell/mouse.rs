@@ -22,6 +22,17 @@ impl ClientShellState {
         }
     }
 
+    /// Shows a resize pointer while hovering or dragging the sidebar width edge.
+    fn update_pointer_shape(&mut self, mouse: MouseEvent, outcome: &mut ClientShellInput) {
+        let on_edge = matches!(self.chrome_drag, Some(ClientChromeDrag::SidebarWidth))
+            || super::contains(self.hits.sidebar_divider, (mouse.column, mouse.row));
+        let shape = if on_edge { "ew-resize" } else { "default" };
+        if self.pointer_shape != shape {
+            self.pointer_shape = shape;
+            outcome.actions.push(ClientShellAction::PointerShape(shape));
+        }
+    }
+
     fn set_sidebar_section_from_row(&mut self, row: u16, outcome: &mut ClientShellInput) {
         let divider = self.hits.sidebar_divider;
         if divider.height == 0 {
@@ -682,6 +693,7 @@ impl ClientShellState {
     /// Hit-test order determines which overlapping control receives the event;
     /// the sidebar toggle takes precedence over the agent scrollbar beneath it.
     pub(super) fn handle_mouse(&mut self, mouse: MouseEvent, outcome: &mut ClientShellInput) {
+        self.update_pointer_shape(mouse, outcome);
         if self.session_center_mouse(mouse, outcome) {
             return;
         }

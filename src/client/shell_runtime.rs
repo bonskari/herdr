@@ -56,6 +56,12 @@ pub(super) fn dispatch_client_shell_actions(
                 }
             }
             shell::ClientShellAction::ReplayMouse(events) => replay_mouse.extend(events),
+            shell::ClientShellAction::PointerShape(shape) => {
+                use std::io::Write;
+                let mut out = io::stdout();
+                let _ = write!(out, "\x1b]22;{shape}\x1b\\");
+                let _ = out.flush();
+            }
             shell::ClientShellAction::Keybind(action) => {
                 debug!(
                     ?action,

@@ -257,6 +257,8 @@ pub(crate) enum ClientShellAction {
         target: Option<ClientEndpointFocusTarget>,
     },
     ReplayMouse(Vec<crossterm::event::MouseEvent>),
+    /// Host pointer shape (OSC 22), e.g. "ew-resize" over the sidebar edge.
+    PointerShape(&'static str),
     Keybind(crate::input::KeybindAction),
 }
 
@@ -882,6 +884,7 @@ pub(crate) struct ClientShellState {
     pub(super) sidebar_section_split_manual: bool,
     pub(super) agent_panel_sort_manual: bool,
     pub(super) last_sidebar_divider_click: Option<std::time::Instant>,
+    pub(super) pointer_shape: &'static str,
     pub(super) chrome_drag: Option<ClientChromeDrag>,
     pub(super) workspace_press: Option<ClientWorkspacePress>,
     pub(super) tab_press: Option<ClientTabPress>,
@@ -1057,6 +1060,7 @@ impl ClientShellState {
             sidebar_section_split_manual: preferences.sidebar_section_split.is_some(),
             agent_panel_sort_manual: preferences.agent_panel_sort.is_some(),
             last_sidebar_divider_click: None,
+            pointer_shape: "default",
             chrome_drag: None,
             workspace_press: None,
             tab_press: None,

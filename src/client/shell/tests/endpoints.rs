@@ -2911,3 +2911,35 @@ fn personal_session_center_render_scaling() {
         );
     }
 }
+
+#[test]
+fn personal_sidebar_edge_hover_sets_resize_pointer() {
+    use crossterm::event::{MouseEvent, MouseEventKind};
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    state.session_center.enabled = true;
+    state.set_snapshot(Box::new(snapshot()));
+    state.set_pane_surface(surface());
+    state.compose(160, 30).expect("frame");
+    let divider = state.hits.sidebar_divider;
+    let moved = |state: &mut ClientShellState, column| {
+        state.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
+            kind: MouseEventKind::Moved,
+            column,
+            row: divider.y + 3,
+            modifiers: KeyModifiers::empty(),
+        })])
+    };
+    let shapes = |outcome: &ClientShellInput| {
+        outcome
+            .actions
+            .iter()
+            .filter_map(|a| match a {
+                ClientShellAction::PointerShape(s) => Some(*s),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(shapes(&moved(&mut state, divider.x)), ["ew-resize"]);
+    assert!(shapes(&moved(&mut state, divider.x)).is_empty());
+    assert_eq!(shapes(&moved(&mut state, divider.x + 10)), ["default"]);
+}
