@@ -1,3 +1,4 @@
+// Personal session center changes by bonskari (2026); Apache-2.0 license retained.
 use super::*;
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 
@@ -681,6 +682,9 @@ impl ClientShellState {
     /// Hit-test order determines which overlapping control receives the event;
     /// the sidebar toggle takes precedence over the agent scrollbar beneath it.
     pub(super) fn handle_mouse(&mut self, mouse: MouseEvent, outcome: &mut ClientShellInput) {
+        if self.session_center_mouse(mouse, outcome) {
+            return;
+        }
         self.update_link_hover(mouse, outcome);
         let point = (mouse.column, mouse.row);
         if self.mode == ClientShellMode::Navigate

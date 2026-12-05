@@ -1,9 +1,11 @@
+// Personal session center changes by bonskari (2026); Apache-2.0 license retained.
 use std::collections::{HashMap, HashSet, VecDeque};
 
 mod actions;
 mod agent_sidebar;
 mod aggregate_navigation;
 mod machine_diagnostics;
+mod session_center;
 mod workspace_navigation;
 use workspace_navigation::{PendingWorkspaceHighlight, WorkspaceNavigationTarget};
 mod composition;

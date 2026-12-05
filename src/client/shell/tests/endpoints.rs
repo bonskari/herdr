@@ -1,3 +1,4 @@
+// Personal session center changes by bonskari (2026); Apache-2.0 license retained.
 use super::*;
 
 #[path = "workspace_navigation.rs"]
@@ -2838,4 +2839,75 @@ fn navigator_foreign_workspace_heading_keeps_the_workspace_target() {
             target: Some(ClientEndpointFocusTarget::Workspace(workspace_id)),
         }] if activated == &endpoint_id && workspace_id == "ws_1"
     ));
+}
+
+#[test]
+fn personal_session_center_cycles_online_agents_and_skips_history() {
+    let (mut state, remote) = state_with_remote();
+    state.session_center.enabled = true;
+    let mut local = snapshot();
+    local.agents = vec![agent("local", crate::api::schema::AgentStatus::Idle, 1)];
+    state.set_snapshot(Box::new(local));
+    let mut other = snapshot();
+    other.boot_id = "remote-boot".into();
+    other.agents = vec![agent("remote", crate::api::schema::AgentStatus::Idle, 1)];
+    state.set_endpoint_snapshot(&remote, Box::new(other));
+    let mut outcome = ClientShellInput::default();
+    state.record_binding(
+        crate::input::KeybindMatch::Action(crate::input::KeybindAction::NextWorkspace),
+        &mut outcome,
+    );
+    assert!(
+        matches!(&outcome.actions[..], [ClientShellAction::ActivateEndpoint { endpoint_id, target: Some(ClientEndpointFocusTarget::Pane(_)) }] if endpoint_id == &remote)
+    );
+    state.set_endpoint_status(&remote, ClientEndpointStatus::Attention);
+    let mut outcome = ClientShellInput::default();
+    state.record_binding(
+        crate::input::KeybindMatch::Action(crate::input::KeybindAction::NextWorkspace),
+        &mut outcome,
+    );
+    assert!(!outcome.actions.iter().any(|action| matches!(action, ClientShellAction::ActivateEndpoint { endpoint_id, .. } if endpoint_id == &remote)));
+}
+
+#[test]
+fn personal_session_center_replaces_the_two_sidebar_sections() {
+    let (mut state, _) = state_with_remote();
+    state.session_center.enabled = true;
+    let frame = state.compose(120, 40).unwrap();
+    let _ = frame;
+    assert!(state.hits.saved_toggle.height > 0);
+    assert!(state.hits.sidebar_section_divider.is_empty());
+    assert!(state.hits.machines.is_empty());
+}
+
+#[test]
+#[ignore = "manual fixed-geometry client sidebar scaling sample"]
+fn personal_session_center_render_scaling() {
+    for count in [1, 15] {
+        let (mut state, _) = state_with_remote();
+        state.session_center.enabled = true;
+        let mut projection = snapshot();
+        projection.agents = (0..count)
+            .map(|i| {
+                let mut a = agent(
+                    &format!("agent{i}"),
+                    crate::api::schema::AgentStatus::Idle,
+                    i,
+                );
+                a.pane_id = format!("pane_{i}");
+                a.focused = i == 0;
+                a
+            })
+            .collect();
+        state.set_snapshot(Box::new(projection));
+        state.set_pane_surface(surface());
+        let start = std::time::Instant::now();
+        for _ in 0..100 {
+            assert!(state.compose(120, 40).is_some());
+        }
+        println!(
+            "personal sidebar: {count} agents, 100 frames: {:?}",
+            start.elapsed()
+        );
+    }
 }

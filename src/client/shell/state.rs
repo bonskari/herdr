@@ -1,3 +1,4 @@
+// Personal session center changes by bonskari (2026); Apache-2.0 license retained.
 use super::*;
 
 pub(super) const MIN_TAB_WIDTH: u16 = 8;
@@ -83,6 +84,9 @@ pub(super) enum ClientMobileTarget {
 
 #[derive(Default)]
 pub(super) struct ShellHitMap {
+    pub(super) saved_toggle: Rect,
+    pub(super) saved_rows: Vec<(Rect, usize)>,
+    pub(super) active_saved_rows: Vec<(Rect, String, String, String)>,
     pub(super) machines: Vec<MachineHit>,
     pub(super) workspaces: Vec<WorkspaceHit>,
     pub(super) workspace_body: Rect,
@@ -857,6 +861,7 @@ pub(super) struct ClientCopyModeState {
 }
 
 pub(crate) struct ClientShellState {
+    pub(super) session_center: super::session_center::SessionCenter,
     pub(super) machine_diagnostics: super::machine_diagnostics::MachineDiagnostics,
     pub(super) config: ClientShellConfig,
     pub(super) snapshot: Option<Box<ClientShellSnapshot>>,
@@ -1030,6 +1035,7 @@ impl ClientShellState {
                 .extend(saved.collapsed_groups);
         }
         Self {
+            session_center: super::session_center::SessionCenter::start(),
             machine_diagnostics: Default::default(),
             config,
             snapshot: None,

@@ -1,3 +1,4 @@
+// Personal session center changes by bonskari (2026); Apache-2.0 license retained.
 use super::*;
 use crate::protocol::ClientPaneInputEvent;
 use crate::raw_input::RawInputEvent;
@@ -380,6 +381,9 @@ impl ClientShellState {
         key: crate::input::TerminalKey,
         outcome: &mut ClientShellInput,
     ) {
+        if self.session_center_key(&key, outcome) {
+            return;
+        }
         outcome.repaint |= self.clear_link_hover();
         if self.copy_operation_in_flight {
             self.copy_input_queue.push_back(key);

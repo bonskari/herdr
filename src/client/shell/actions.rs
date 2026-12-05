@@ -1,3 +1,4 @@
+// Personal session center changes by bonskari (2026); Apache-2.0 license retained.
 use super::*;
 
 impl ClientShellState {
@@ -20,6 +21,77 @@ impl ClientShellState {
                 self.persist_chrome_preferences(outcome);
             }
             crate::input::KeybindMatch::Action(action) => {
+                if self.session_center.enabled
+                    && matches!(
+                        action,
+                        crate::input::KeybindAction::NextWorkspace
+                            | crate::input::KeybindAction::PreviousWorkspace
+                    )
+                {
+                    enum CycleTarget {
+                        Pane(ClientEndpointId, String, bool),
+                        Unbound(String, String, String),
+                    }
+                    let mut targets = Vec::new();
+                    for endpoint in &self.endpoints {
+                        if endpoint.status != ClientEndpointStatus::Online {
+                            continue;
+                        }
+                        if let Some(snapshot) = endpoint.snapshot.as_deref() {
+                            for agent in &snapshot.agents {
+                                targets.push(CycleTarget::Pane(
+                                    endpoint.endpoint_id.clone(),
+                                    agent.pane_id.clone(),
+                                    agent.focused,
+                                ));
+                            }
+                        }
+                    }
+                    for entry in &self.session_center.entries {
+                        if entry.loaded && entry.pane.is_none() && entry.reachable {
+                            targets.push(CycleTarget::Unbound(
+                                entry.endpoint.clone(),
+                                entry.id.clone(),
+                                entry.title.clone(),
+                            ));
+                        }
+                    }
+                    if !targets.is_empty() {
+                        let current = targets.iter().position(|target| {
+                            matches!(
+                                target,
+                                CycleTarget::Pane(endpoint, _, focused)
+                                    if endpoint == &self.active_endpoint_id && *focused
+                            )
+                        });
+                        let next = if action == crate::input::KeybindAction::NextWorkspace {
+                            current.map_or(0, |i| (i + 1) % targets.len())
+                        } else {
+                            current.map_or(targets.len() - 1, |i| {
+                                (i + targets.len() - 1) % targets.len()
+                            })
+                        };
+                        match &targets[next] {
+                            CycleTarget::Pane(endpoint, pane, _) => {
+                                self.focus_or_activate(
+                                    endpoint.clone(),
+                                    ClientEndpointFocusTarget::Pane(pane.clone()),
+                                    outcome,
+                                );
+                            }
+                            CycleTarget::Unbound(endpoint, id, title) => {
+                                self.session_center.resume_unbound(
+                                    endpoint.clone(),
+                                    id.clone(),
+                                    title,
+                                );
+                                outcome.repaint = true;
+                            }
+                        }
+                    }
+                    return;
+                }
+
                 if self.workspace_preview_action_blocked()
                     && matches!(
                         action,
