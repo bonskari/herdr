@@ -156,23 +156,42 @@ impl SessionCenter {
     }
 }
 
-/// Compact row label: colour emoji for the machine (💻 local, 🌐 + initial for
-/// SSH) and the agent replace the "Local · Claude · " text prefix.
-fn compact_label(machine: &str, local: bool, title: &str) -> String {
-    let (glyph, rest) = match title.split_once(" · ") {
-        Some(("Claude", rest)) => ("🧡", rest),
-        Some(("Codex", rest)) => ("🤖", rest),
-        Some(("Agy", rest)) => ("🚀", rest),
-        Some(("Gemini", rest)) => ("💎", rest),
-        Some(("OpenCode", rest)) => ("📦", rest),
-        _ => ("", title),
+/// Compact row label: the agent logo with its status badge (AgentLogos font,
+/// see personal/fonts) and a machine mark (💻 local, 🌐 + initial for SSH)
+/// replace the "Local · Claude · " text and the separate status dot.
+fn compact_label(
+    machine: &str,
+    local: bool,
+    title: &str,
+    status: crate::api::schema::AgentStatus,
+) -> String {
+    use crate::api::schema::AgentStatus;
+    let (agent, rest) = match title.split_once(" · ") {
+        Some(("Claude", rest)) => (Some(1), rest),
+        Some(("Codex", rest)) => (Some(2), rest),
+        Some(("Agy" | "Gemini", rest)) => (Some(3), rest),
+        Some((_, rest)) => (None, rest),
+        None => (None, title),
     };
+    let state = match status {
+        AgentStatus::Idle | AgentStatus::Unknown => 0,
+        AgentStatus::Working => 1,
+        AgentStatus::Blocked => 2,
+        AgentStatus::Done => 3,
+    };
+    // A logo overflows into the following space, so it is always followed by one.
+    let logo = agent
+        .and_then(|agent| char::from_u32(0x10_0000 + 16 * agent + state))
+        .map_or_else(
+            || status_icon(status, crate::config::StatusIndicatorStyle::Dots).to_owned(),
+            String::from,
+        );
     let mark = if local {
         "💻".to_owned()
     } else {
         format!("🌐{}", machine.chars().next().unwrap_or('?'))
     };
-    format!("{mark}{glyph} {rest}")
+    format!("{logo} {mark} {rest}")
 }
 
 fn endpoint_id(key: &str) -> Option<ClientEndpointId> {
@@ -573,9 +592,13 @@ pub(super) fn render(
                 }
                 let active = &endpoint.endpoint_id == state.active_endpoint_id && agent.focused;
                 let text = format!(
-                    " {} {}",
-                    status_icon(agent.agent_status, config.status_indicators),
-                    compact_label(&endpoint.label, endpoint_key == "local", &title)
+                    " {}",
+                    compact_label(
+                        &endpoint.label,
+                        endpoint_key == "local",
+                        &title,
+                        agent.agent_status
+                    )
                 );
                 display_rows.push(ActiveDisplayRow::Pane {
                     endpoint_id: endpoint.endpoint_id.clone(),
@@ -592,9 +615,15 @@ pub(super) fn render(
             && entry.reachable
             && !rendered_ids.contains(&(entry.endpoint.clone(), entry.id.clone()))
         {
+            // Running outside a Herdr pane: its live status is not known here.
             let text = format!(
-                " ● {}",
-                compact_label(&entry.machine, entry.endpoint == "local", &entry.title)
+                " {}",
+                compact_label(
+                    &entry.machine,
+                    entry.endpoint == "local",
+                    &entry.title,
+                    crate::api::schema::AgentStatus::Working
+                )
             );
             display_rows.push(ActiveDisplayRow::UnboundLoaded {
                 endpoint: entry.endpoint.clone(),
@@ -712,15 +741,14 @@ pub(super) fn render(
             let rect = Rect::new(area.x, y + 1 + row as u16, width, 1);
             let text = if let Some(entry) = saved.get(index).filter(|_| index < count) {
                 format!(
-                    " {} {}",
-                    if !entry.reachable {
-                        "×"
-                    } else if entry.loaded {
-                        "●"
-                    } else {
-                        "·"
-                    },
-                    compact_label(&entry.machine, entry.endpoint == "local", &entry.title)
+                    "{}{}",
+                    if entry.reachable { " " } else { "×" },
+                    compact_label(
+                        &entry.machine,
+                        entry.endpoint == "local",
+                        &entry.title,
+                        crate::api::schema::AgentStatus::Idle
+                    )
                 )
             } else if saved.len() > count {
                 " Näytä lisää…".into()
@@ -816,9 +844,19 @@ mod tests {
     }
     #[test]
     fn compact_label_replaces_machine_and_agent_text_with_icons() {
-        assert_eq!(compact_label("Local", true, "Claude · Otsikko"), "💻🧡 Otsikko");
-        assert_eq!(compact_label("Asus", false, "Agy · X"), "🌐A🚀 X");
-        assert_eq!(compact_label("Local", true, "Ilman etuliitettä"), "💻 Ilman etuliitettä");
+        use crate::api::schema::AgentStatus;
+        assert_eq!(
+            compact_label("Local", true, "Claude · Otsikko", AgentStatus::Working),
+            "\u{100011} 💻 Otsikko"
+        );
+        assert_eq!(
+            compact_label("Asus", false, "Agy · X", AgentStatus::Idle),
+            "\u{100030} 🌐A X"
+        );
+        assert_eq!(
+            compact_label("Local", true, "Ilman etuliitettä", AgentStatus::Blocked),
+            "● 💻 Ilman etuliitettä"
+        );
     }
     #[test]
     fn endpoints_keep_machine_identity_and_reject_invalid_keys() {
