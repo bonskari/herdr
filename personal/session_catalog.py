@@ -35,7 +35,9 @@ def catalog(home=None, proc="/proc"):
             continue
         try:
             command = (process / "cmdline").read_bytes()
-            if b"codex" not in command or b"app-server" not in command:
+            # Both the shared app-server and standalone `codex` CLIs hold the
+            # writer lock of every conversation they have open.
+            if b"codex" not in command:
                 continue
             for fd in (process / "fd").iterdir():
                 try:
